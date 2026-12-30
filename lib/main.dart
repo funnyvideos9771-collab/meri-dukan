@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'khata.dart';
+
 const kBg1 = Color(0xFF0A0F24);
 const kBg2 = Color(0xFF1A1040);
 const kTeal = Color(0xFF00E5C3);
@@ -336,6 +338,8 @@ class _HomeState extends State<Home> with TickerProviderStateMixin {
   String shop = kDefaultShop;
   List<Item> items = [];
   List<Sale> sales = [];
+  List<Customer> customers = [];
+  final masterCtl = TextEditingController();
   int tab = 0, filter = 0, wall = 0;
   String query = '';
   final shopCtl = TextEditingController();
@@ -355,6 +359,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin {
     _bg.dispose();
     _shine.dispose();
     shopCtl.dispose();
+    masterCtl.dispose();
     super.dispose();
   }
 
@@ -372,6 +377,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin {
       sales = (p.getStringList('sales') ?? [])
           .map((s) => Sale.fromJson(Map<String, dynamic>.from(jsonDecode(s) as Map)))
           .toList();
+      customers = customersFromJson(p.getString('khata') ?? '[]');
     });
   }
 
@@ -381,6 +387,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin {
     await p.setInt('wall', wall);
     await p.setStringList('items', items.map((e) => jsonEncode(e.toJson())).toList());
     await p.setStringList('sales', sales.map((e) => jsonEncode(e.toJson())).toList());
+    await p.setString('khata', customersToJson(customers));
   }
 
   void _nextWall() {
@@ -624,6 +631,89 @@ class _HomeState extends State<Home> with TickerProviderStateMixin {
         );
       }),
     );
+  }
+
+  // ------------------------------------------------- rate & backup
+  Future<void> _rate(Item it) async {
+    final buy = TextEditingController(text: qty(it.buy));
+    final sell = TextEditingController(text: qty(it.sell));
+    final fmt = [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))];
+    const kb = TextInputType.numberWithOptions(decimal: true);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF151A33),
+        title: Text('${it.name} ka rate'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(controller: buy, keyboardType: kb, inputFormatters: fmt, decoration: dec('Kharid bhav', suffix: '₹')),
+          const SizedBox(height: 10),
+          TextField(controller: sell, keyboardType: kb, inputFormatters: fmt, decoration: dec('Bikri bhav', suffix: '₹')),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Update')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final b = double.tryParse(buy.text), s = double.tryParse(sell.text);
+    if (b == null || s == null) {
+      _snack('Sahi rate likhiye');
+      return;
+    }
+    setState(() {
+      it.buy = b;
+      it.sell = s;
+    });
+    await _save();
+    _snack('${it.name} ka rate update ho gaya');
+  }
+
+  Future<void> _backup() async {
+    final data = jsonEncode({
+      'shop': shop,
+      'items': items.map((e) => e.toJson()).toList(),
+      'sales': sales.map((e) => e.toJson()).toList(),
+      'khata': customers.map((e) => e.toJson()).toList(),
+    });
+    await Clipboard.setData(ClipboardData(text: data));
+    _snack('Backup copy ho gaya. WhatsApp par khud ko paste karke bhej dein.');
+  }
+
+  Future<void> _restore() async {
+    final c = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF151A33),
+        title: const Text('Backup yahan paste karein'),
+        content: TextField(controller: c, maxLines: 6, decoration: dec('Backup')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Wapas laayein')),
+        ],
+      ),
+    );
+    if (text == null || text.trim().isEmpty || !mounted) return;
+    try {
+      final j = jsonDecode(text.trim()) as Map;
+      final ni = (j['items'] as List).map((e) => Item.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+      final ns = (j['sales'] as List).map((e) => Sale.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+      final nc = customersFromJson(jsonEncode(j['khata']));
+      final ok = await confirm(context, 'Purana data badalna hai?', 'Abhi ka saara data backup wale data se badal jayega.');
+      if (!ok || !mounted) return;
+      setState(() {
+        shop = (j['shop'] ?? shop).toString();
+        shopCtl.text = shop;
+        items = ni;
+        sales = ns;
+        customers = nc;
+      });
+      await _save();
+      _snack('Data wapas aa gaya');
+    } catch (_) {
+      _snack('Backup sahi nahi hai');
+    }
   }
 
   // ------------------------------------------------- signboard header
@@ -1047,9 +1137,19 @@ class _HomeState extends State<Home> with TickerProviderStateMixin {
           ),
         ),
         const SizedBox(height: 14),
+        TextField(
+          controller: masterCtl,
+          onChanged: (_) => setState(() {}),
+          decoration: dec('Item search karein (rate badalne ke liye)', icon: Icons.search).copyWith(
+            suffixIcon: masterCtl.text.isEmpty
+                ? null
+                : IconButton(icon: const Icon(Icons.clear), onPressed: () => setState(masterCtl.clear)),
+          ),
+        ),
+        const SizedBox(height: 10),
         Text('Kul ${items.length} items', style: const TextStyle(color: Colors.white60)),
         const SizedBox(height: 8),
-        for (final it in items)
+        for (final it in items.where((e) => e.name.toLowerCase().contains(masterCtl.text.trim().toLowerCase())))
           glass(
             onTap: () => _itemSheet(edit: it),
             child: Row(children: [
@@ -1063,6 +1163,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin {
                       style: TextStyle(color: it.unitProfit >= 0 ? kGreen : kRed, fontSize: 12, fontWeight: FontWeight.w700)),
                 ]),
               ),
+              IconButton(tooltip: 'Rate badlein', icon: const Icon(Icons.currency_rupee, color: kOrange), onPressed: () => _rate(it)),
               IconButton(icon: const Icon(Icons.edit, color: kTeal), onPressed: () => _itemSheet(edit: it)),
               IconButton(icon: const Icon(Icons.delete, color: kRed), onPressed: () => _delete(it)),
             ]),
@@ -1323,7 +1424,24 @@ class _HomeState extends State<Home> with TickerProviderStateMixin {
   // ------------------------------------------------------------- build
   @override
   Widget build(BuildContext context) {
-    final pages = [_dashboard(), _master(), _salesPage(), _calc()];
+    final pages = [
+      _dashboard(),
+      _master(),
+      _salesPage(),
+      KhataPage(
+        shop: shop,
+        customers: customers,
+        items: items,
+        sales: sales,
+        onChanged: () {
+          setState(() {});
+          _save();
+        },
+        onBackup: _backup,
+        onRestore: _restore,
+      ),
+      _calc(),
+    ];
     return Stack(children: [
       Positioned.fill(
         child: RepaintBoundary(
@@ -1345,7 +1463,8 @@ class _HomeState extends State<Home> with TickerProviderStateMixin {
             NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: 'Dashboard'),
             NavigationDestination(icon: Icon(Icons.inventory_2_outlined), selectedIcon: Icon(Icons.inventory_2), label: 'Master'),
             NavigationDestination(icon: Icon(Icons.point_of_sale_outlined), selectedIcon: Icon(Icons.point_of_sale), label: 'Bikri'),
-            NavigationDestination(icon: Icon(Icons.calculate_outlined), selectedIcon: Icon(Icons.calculate), label: 'Hisab'),
+            NavigationDestination(icon: Icon(Icons.menu_book_outlined), selectedIcon: Icon(Icons.menu_book), label: 'Khata'),
+            NavigationDestination(icon: Icon(Icons.calculate_outlined), selectedIcon: Icon(Icons.calculate), label: 'Calc'),
           ],
         ),
       ),
