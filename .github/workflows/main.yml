@@ -13,6 +13,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check files aur signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          for f in lib/main.dart lib/khata.dart; do
+            if [ ! -f "$f" ]; then
+              echo "::error::$f file nahi mili!"
+              exit 1
+            fi
+          done
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::KEYSTORE_B64 secret nahi mila (Settings > Secrets and variables > Actions)"
+            exit 1
+          fi
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
@@ -25,23 +40,10 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Verify main.dart
-        run: |
-          if [ ! -f lib/main.dart ]; then
-            echo "::error::lib/main.dart file nahi mili!"
-            exit 1
-          fi
-          echo "main.dart lines: $(wc -l < lib/main.dart)"
-          echo "pehli line: $(head -n 1 lib/main.dart)"
-          if grep -q "speech_to_text" lib/main.dart; then
-            echo "::error::lib/main.dart me PURANA MAX code hai. Meri Dukan wala code paste karo."
-            exit 1
-          fi
-
       - name: Recreate Android project
         run: |
           rm -rf android test
-          flutter create --platforms=android --project-name dukan_app .
+          flutter create --platforms=android --org com.ganpati --project-name dukan_app .
           rm -rf test
 
       - name: Write pubspec.yaml
@@ -58,13 +60,14 @@ jobs:
             flutter:
               sdk: flutter
             shared_preferences: ^2.3.2
+            url_launcher: ^6.3.0
           flutter:
             uses-material-design: true
           EOF
 
       - name: App name and minSdk
         run: |
-          sed -i 's/android:label="[^"]*"/android:label="Meri Dukan"/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:label="[^"]*"/android:label="Ganpati Store"/' android/app/src/main/AndroidManifest.xml
           f=$(ls android/app/build.gradle* | head -n 1)
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/; s/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/' "$f"
 
@@ -87,7 +90,19 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          flutter build apk --release 2>&1 | tee build.log
+          flutter build apk --release --build-number=${{ github.run_number }} 2>&1 | tee build.log
+
+      - name: Sign APK (fixed key)
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/key.p12"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/key.p12" --ks-type PKCS12 \
+            --ks-key-alias dukan --ks-pass pass:c8fc0fc4af6275797fa002c4 --key-pass pass:c8fc0fc4af6275797fa002c4 \
+            --out dukan.apk build/app/outputs/flutter-apk/app-release.apk
+          "$BT/apksigner" verify dukan.apk
 
       - name: Show errors (sirf build fail hone par)
         if: failure()
@@ -104,4 +119,4 @@ jobs:
         with:
           name: dukan-apk
           if-no-files-found: error
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: dukan.apk
